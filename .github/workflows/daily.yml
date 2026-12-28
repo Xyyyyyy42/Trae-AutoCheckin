@@ -4,6 +4,7 @@ on:
   schedule:
     - cron: '23 16 * * *'  # 北京时间 00:23 主签窗口
     - cron: '17 4 * * *'   # 北京时间 12:17 午间兜底（应对 9074 冷却/延迟）
+    - cron: '7,37 * * * *'  # 每 30 分钟补签：9074 冷却到点即重试，已签成功则脚本秒退
   workflow_dispatch:
 
 concurrency:
@@ -112,3 +113,37 @@ jobs:
         with:
           path: .trae-cache/state.enc
           key: trae-state-v1-${{ github.run_id }}
+
+      - name: Verify today's claim
+        if: always()
+        run: |
+          python - <<'PY'
+          import json, os, time
+
+          bj = time.gmtime(time.time() + 8 * 3600)
+          today = time.strftime('%Y-%m-%d', bj)
+          state = {}
+          if os.path.exists('.trae_checkin_state.json'):
+              try:
+                  with open('.trae_checkin_state.json', encoding='utf-8') as fh:
+                      state = json.load(fh)
+              except Exception:
+                  state = {}
+          done = (state.get('done') or {}) if state.get('date') == today else {}
+
+          lines = ['## Trae 签到核验 %s' % today, '']
+          if done:
+              lines.append('结果：**今日已签到**')
+              lines += ['- `%s`：%s（%s）' % (k, v.get('status', '?'), v.get('at', '-'))
+                        for k, v in done.items()]
+          else:
+              lines.append('结果：**今日尚未签到**（9074 限流等），等后续补签 cron')
+          summary = '\n'.join(lines)
+          print(summary)
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as fh:
+              fh.write(summary + '\n')
+
+          if not done and bj.tm_hour >= 23:
+              print('::error::北京时间已过 23 点仍未签到成功，今日奖励将丢失')
+              raise SystemExit(1)
+          PY
