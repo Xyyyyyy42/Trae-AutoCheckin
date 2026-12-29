@@ -9,7 +9,7 @@ on:
 
 concurrency:
   group: trae-auto-checkin
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -17,7 +17,7 @@ permissions:
 jobs:
   checkin:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 300
     env:
       TRAE_CACHE_KEY: ${{ secrets.TRAE_CACHE_KEY }}
     steps:
@@ -52,7 +52,7 @@ jobs:
             rm -f .trae-cache/state.enc "$RUNNER_TEMP/trae-state.tar"
           fi
 
-      - name: Run checkin
+      - name: Run checkin (retry until claimed)
         env:
           TRAE_CONFIG: ${{ secrets.TRAE_CONFIG }}
           TRAE_ACCOUNTS: ${{ secrets.TRAE_ACCOUNTS }}
@@ -78,7 +78,7 @@ jobs:
           TRAE_ONLY: ${{ secrets.TRAE_ONLY }}
           TRAE_BATCH: ${{ secrets.TRAE_BATCH }}
           TRAE_JITTER: ${{ secrets.TRAE_JITTER }}
-          TRAE_COOLDOWN_MIN: ${{ secrets.TRAE_COOLDOWN_MIN }}
+          TRAE_COOLDOWN_MIN: ${{ secrets.TRAE_COOLDOWN_MIN || '12' }}
           TRAE_PEAK_HOURS: ${{ secrets.TRAE_PEAK_HOURS }}
           TRAE_PEAK_COOLDOWN_MIN: ${{ secrets.TRAE_PEAK_COOLDOWN_MIN }}
           TRAE_CIRCUIT: ${{ secrets.TRAE_CIRCUIT }}
@@ -91,7 +91,20 @@ jobs:
           PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
-        run: python trae_checkin.py
+        run: |
+          # 一次触发内自我重试：GitHub 定时器会延迟数小时甚至吞掉高频 cron，
+          # 所以任何一次运行都要把当天签到磕到成功为止（最多 24 轮 / 约 4.5 小时）。
+          for i in $(seq 1 24); do
+            echo "===== 第 $i 轮 $(TZ=Asia/Shanghai date '+%F %T') ====="
+            python trae_checkin.py || true
+            if python -c "import json,os,time;t=time.strftime('%Y-%m-%d',time.gmtime(time.time()+28800));p='.trae_checkin_state.json';d=json.load(open(p,encoding='utf-8')) if os.path.exists(p) else {};raise SystemExit(0 if d.get('date')==t and d.get('done') else 1)"; then
+              echo "✅ 今日已领取，提前结束重试"
+              sleep 3
+              exit 0
+            fi
+            if [ "$i" -lt 24 ]; then sleep 600; fi
+          done
+          echo "::warning::重试 24 轮后仍显示未签到，交给下一轮定时任务"
 
       - name: Encrypt state
         if: ${{ always() && env.TRAE_CACHE_KEY != '' }}
